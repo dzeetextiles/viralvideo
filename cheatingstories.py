@@ -11,10 +11,10 @@ YOUTUBE_CHANNEL_URL = "https://www.googleapis.com/youtube/v3/channels"
 # API key ko code mein mat likho. Pehle environment variable / secrets se lo,
 # warna sidebar mein se input lo.
 def get_api_key():
-    key = os.getenv("AIzaSyCQm7G7FkJO8rHcvHGFKOGJI__7rOGFyUU", "")
+    key = os.getenv("YOUTUBE_API_KEY", "")
     if not key:
         try:
-            key = st.secrets["AIzaSyCQm7G7FkJO8rHcvHGFKOGJI__7rOGFyUU"]
+            key = st.secrets["YOUTUBE_API_KEY"]
         except Exception:
             key = ""
     return key
