@@ -213,7 +213,7 @@ st.set_page_config(page_title="YouTube Viral Finder", layout="wide")
 st.title("YouTube Viral Finder")
 
 with st.sidebar:
-    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)"])
+    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)", "💎 Gold Finder (50x+ auto)"])
     st.header("Settings")
     api_key = get_api_key() or st.text_input("YouTube API Key", type="password")
     days = st.number_input("Days to search (1-30):", min_value=1, max_value=30, value=7)
@@ -260,7 +260,7 @@ if mode.startswith("🔍"):
             st.warning("Koi result nahi mila. Max subscribers ya days barha kar dekho.")
 
 # ======== MODE 2: Discover ========
-else:
+elif mode.startswith("🧭"):
     st.write("Topic samajh nahi aa raha? Location, category aur audience chuno, phir button dabao.")
     c1, c2, c3 = st.columns(3)
     country = c1.selectbox("📍 Country / Location", list(COUNTRIES))
@@ -328,3 +328,64 @@ else:
             render(res, "d_", 5 if kind == "rising" else 0)
         else:
             st.warning("Koi result nahi mila. Days/Max subscribers barha kar ya category badal kar dekho.")
+
+
+# ======== MODE 3: Gold Finder (50x+ auto) ========
+else:
+    st.write("Bas button dabao: tool khud keywords scan karega aur sirf high-outlier (50x+) videos dikhayega.")
+    GOLD_SEEDS = [
+        "Reddit Cheating", "Reddit Update", "AITA Update", "Reddit Relationship Advice",
+        "Surviving Infidelity", "True Cheating Story", "Open Marriage", "Reddit Marriage",
+        "Exposed Wife", "Affair Relationship Stories",
+    ]
+    seeds_text = st.text_area(
+        "Keywords (har line ya comma se alag, edit kar sakte ho):",
+        value="\n".join(GOLD_SEEDS), height=170,
+    )
+    g1, g2, g3, g4 = st.columns(4)
+    g_country = g1.selectbox("📍 Country", ["Any"] + list(COUNTRIES))
+    min_out = g2.number_input("Min Outlier (x)", 10, 500, 50, step=10)
+    min_views = g3.number_input("Min Views", 0, 1000000, 5000, step=1000)
+    target = g4.number_input("Itni videos milne par ruk jao", 5, 100, 15)
+    st.caption(
+        "Min Views isliye hai ke 20 subs aur 1,000 views jaisi fluke videos 50x na ban jayen. "
+        "Har keyword ~100 quota units leta hai; target poora hote hi scan ruk jata hai (quota bachta hai)."
+    )
+
+    if st.button("💎 Find 50x+ Videos", type="primary"):
+        seeds = [k.strip() for k in re.split(r"[\n,]", seeds_text) if k.strip()]
+        try:
+            found, seen = {}, set()
+            bar, status = st.progress(0.0), st.empty()
+            for i, kw in enumerate(seeds, 1):
+                status.write(f"Scanning: **{kw}** (ab tak mili: {len(found)})")
+                params = {
+                    "part": "snippet", "q": kw, "type": "video", "order": "viewCount",
+                    "publishedAfter": start_date, "maxResults": 30, "key": api_key,
+                }
+                if g_country != "Any":
+                    params["regionCode"] = COUNTRIES[g_country]
+                ids = [v for v in search_ids(params) if v not in seen]
+                seen.update(ids)
+                for r in rows_from_ids({v: kw for v in ids}, api_key, max_subs):
+                    if r["Outlier Score"] >= min_out and r["Views"] >= min_views:
+                        found[r["URL"]] = r
+                bar.progress(i / len(seeds))
+                if len(found) >= target:
+                    break
+            status.empty()
+            st.session_state["res_gold"] = list(found.values())
+            st.session_state["gold_min"] = min(int(min_out), 500)
+        except Exception as e:
+            st.error(f"Error: {e}")
+
+    res = st.session_state.get("res_gold")
+    if res is not None:
+        if res:
+            st.success(f"{len(res)} gold videos mili!")
+            render(res, "g_", st.session_state.get("gold_min", 50))
+        else:
+            st.warning(
+                "Koi video nahi mili. Min Outlier 20x karo, Days barhao (sidebar), "
+                "Max subscribers barhao, ya Min Views kam karo."
+            )
