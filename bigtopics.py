@@ -241,7 +241,7 @@ st.set_page_config(page_title="YouTube Viral Finder", layout="wide")
 st.title("YouTube Viral Finder")
 
 with st.sidebar:
-    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)", "💎 Gold Finder (50x+ auto)", "🔎 Search Demand (log kya search karte hain)"])
+    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)", "💎 Gold Finder (50x+ auto)", "🔎 Search Demand (log kya search karte hain)", "🌍 Auto Country Scan (bina keyword)"])
     st.header("Settings")
     api_key = get_api_key() or st.text_input("YouTube API Key", type="password")
     days = st.number_input("Days to search (1-30):", min_value=1, max_value=30, value=7)
@@ -420,7 +420,7 @@ elif mode.startswith("💎"):
 
 
 # ======== MODE 4: Search Demand ========
-else:
+elif mode.startswith("🔎"):
     st.write("Aise topics dhoondo jinhe log YouTube par sach mein search karte hain, phir check karo ke wahan jagah hai ya nahi.")
     st.caption(
         "Autocomplete wo phrases dikhata hai jo log YouTube ke search box mein asal mein type karte hain. "
@@ -514,6 +514,82 @@ else:
                 cdf[cdf["Small"]].sort_values("Outlier Score", ascending=False),
                 column_config={"URL": st.column_config.LinkColumn("URL", display_text="Watch")},
                 use_container_width=True, hide_index=True,
+            )
+
+
+# ======== MODE 5: Auto Country Scan (bina keyword) ========
+else:
+    st.write(
+        "Koi keyword nahi: tool country aur category ke hisab se khud scan karega aur sirf wahi videos "
+        "dikhayega jo aap ke criteria par poori utren. (Max subscribers aur Days sidebar se lagte hain.)"
+    )
+    a1, a2 = st.columns(2)
+    sel_countries = a1.multiselect("📍 Countries", list(COUNTRIES), default=["USA", "UK"])
+    sel_cats = a2.multiselect("🗂️ Categories (khali = koi category filter nahi)", list(CATEGORIES))
+
+    b1, b2, b3, b4 = st.columns(4)
+    a_out = b1.number_input("Min Outlier (x)", 1, 500, 10, key="a_out")
+    a_views = b2.number_input("Min Views", 0, 1000000, 5000, step=1000, key="a_views")
+    a_dur = b3.selectbox("Video length", ["Medium (4-20 min)", "Long (20+ min)", "Any"])
+    a_lang = b4.selectbox("Language", ["Any", "en", "ur", "hi"])
+
+    c1, c2 = st.columns(2)
+    a_pages = c1.slider("Pages per scan (har page = 100 units)", 1, 3, 2)
+    a_target = c2.number_input("Itni videos milne par ruk jao", 5, 200, 20, key="a_target")
+
+    cats_list = sel_cats or [None]
+    scans = len(sel_countries) * len(cats_list)
+    st.caption(
+        f"Zyada se zyada quota: {scans * a_pages * 100:,} units "
+        f"({scans} scans x {a_pages} pages x 100). Target poora hote hi scan ruk jata hai."
+    )
+
+    if st.button("🌍 Auto Scan", type="primary"):
+        if not sel_countries:
+            st.warning("Kam az kam ek country chuno.")
+        else:
+            try:
+                dur_map = {"Medium (4-20 min)": "medium", "Long (20+ min)": "long", "Any": None}
+                found, seen = {}, set()
+                combos = [(c, cat) for cat in cats_list for c in sel_countries]
+                bar, status = st.progress(0.0), st.empty()
+                for i, (c, cat) in enumerate(combos, 1):
+                    status.write(f"Scanning: **{c} | {cat or 'All'}** (ab tak mili: {len(found)})")
+                    params = {
+                        "part": "snippet", "type": "video", "order": "viewCount",
+                        "publishedAfter": start_date, "maxResults": 50,
+                        "regionCode": COUNTRIES[c], "key": api_key,
+                    }
+                    if cat:
+                        params["videoCategoryId"] = CATEGORIES[cat]
+                    if dur_map[a_dur]:
+                        params["videoDuration"] = dur_map[a_dur]
+                    if a_lang != "Any":
+                        params["relevanceLanguage"] = a_lang
+                    ids = [v for v in search_ids(params, a_pages) if v not in seen]
+                    seen.update(ids)
+                    label = f"{c} | {cat or 'All'}"
+                    for r in rows_from_ids({v: label for v in ids}, api_key, max_subs):
+                        if r["Outlier Score"] >= a_out and r["Views"] >= a_views:
+                            found[r["URL"]] = r
+                    bar.progress(i / len(combos))
+                    if len(found) >= a_target:
+                        break
+                status.empty()
+                st.session_state["res_auto"] = list(found.values())
+                st.session_state["auto_min"] = min(int(a_out), 500)
+            except Exception as e:
+                st.error(f"Error: {e}")
+
+    res = st.session_state.get("res_auto")
+    if res is not None:
+        if res:
+            st.success(f"{len(res)} videos mili jo aap ke criteria par poori utarti hain!")
+            render(res, "a_", st.session_state.get("auto_min", 10))
+        else:
+            st.warning(
+                "Koi video nahi mili. Min Outlier 5x karo, Days 30 karo, Max subscribers barhao, "
+                "categories add karo, ya Video length 'Any' karo."
             )
 
 
