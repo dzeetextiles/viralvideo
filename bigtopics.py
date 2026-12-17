@@ -161,12 +161,13 @@ def top_words(titles, n=20):
     return w, p
 
 
-def render(rows, prefix, default_min):
+def render(rows, prefix, default_min, default_sort="Outlier Score"):
     df = pd.DataFrame(rows)
 
     f1, f2, f3 = st.columns(3)
     min_outlier = f1.slider("Minimum Outlier Score (x)", 0, 100, default_min, key=prefix + "min")
-    sort_by = f2.selectbox("Sort by", ["Outlier Score", "Hot Score", "Views/Day", "Views"], key=prefix + "sort")
+    sort_opts = ["Outlier Score", "Hot Score", "Views/Day", "Views"]
+    sort_by = f2.selectbox("Sort by", sort_opts, index=sort_opts.index(default_sort), key=prefix + "sort")
     groups = f3.multiselect("Group filter", sorted(df["Group"].unique()), key=prefix + "grp")
 
     fdf = df[df["Outlier Score"] >= min_outlier]
@@ -236,12 +237,40 @@ def autocomplete(q, lang="en"):
         return []
 
 
+def claude_analyze(rows, anthropic_key):
+    """Optional: top viral videos ko Claude se analyze karwana (Anthropic API key chahiye)."""
+    lines = "\n".join(
+        f"- {r['Title']} | {r['Views']:,} views | {r['Subscribers']:,} subs | "
+        f"{r['Outlier Score']}x | {r['Age (days)']} din | {r['Group']}"
+        for r in rows
+    )
+    prompt = (
+        "Ye YouTube videos pichhle 3 din mein choti channels par viral hui hain:\n" + lines +
+        "\n\nMere liye Roman Urdu mein bataiye:\n"
+        "1) Inke 4-5 common patterns (topic, angle, title ka andaz).\n"
+        "2) 5 NAYE original video ideas, har ke liye 2 title options.\n"
+        "3) Har idea kyun chal sakta hai (ek line).\n"
+        "Ideas original hon: kisi ki kahani, script ya title copy na ho. "
+        "Agar koi topic medical/financial/legal ho to ehtiyat ka note bhi likhein."
+    )
+    r = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": anthropic_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        json={"model": "claude-sonnet-5-5", "max_tokens": 1500, "messages": [{"role": "user", "content": prompt}]},
+        timeout=90,
+    )
+    data = r.json()
+    if "error" in data:
+        raise RuntimeError(data["error"].get("message", "Anthropic API error"))
+    return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+
+
 # ---------------- App ----------------
 st.set_page_config(page_title="YouTube Viral Finder", layout="wide")
 st.title("YouTube Viral Finder")
 
 with st.sidebar:
-    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)", "💎 Gold Finder (50x+ auto)", "🔎 Search Demand (log kya search karte hain)", "🌍 Auto Country Scan (bina keyword)"])
+    mode = st.radio("Mode", ["🔍 Topic Search", "🧭 Discover (bas click karo)", "💎 Gold Finder (50x+ auto)", "🔎 Search Demand (log kya search karte hain)", "🌍 Auto Country Scan (bina keyword)", "🚀 Viral Last 3 Days (auto suggest)"])
     st.header("Settings")
     api_key = get_api_key() or st.text_input("YouTube API Key", type="password")
     days = st.number_input("Days to search (1-30):", min_value=1, max_value=30, value=7)
@@ -518,7 +547,7 @@ elif mode.startswith("🔎"):
 
 
 # ======== MODE 5: Auto Country Scan (bina keyword) ========
-else:
+elif mode.startswith("🌍"):
     st.write(
         "Koi keyword nahi: tool country aur category ke hisab se khud scan karega aur sirf wahi videos "
         "dikhayega jo aap ke criteria par poori utren. (Max subscribers aur Days sidebar se lagte hain.)"
@@ -591,6 +620,115 @@ else:
                 "Koi video nahi mili. Min Outlier 5x karo, Days 30 karo, Max subscribers barhao, "
                 "categories add karo, ya Video length 'Any' karo."
             )
+
+
+# ======== MODE 6: Viral Last 3 Days (auto suggest) ========
+else:
+    st.write("Pichhle 3 din mein jo videos choti channels par viral ho rahi hain, tool khud dhoond kar suggest karega.")
+    v1, v2 = st.columns(2)
+    v_countries = v1.multiselect("📍 Countries", list(COUNTRIES), default=["USA"], key="v_countries")
+    v_cats = v2.multiselect("🗂️ Categories (khali = sab)", list(CATEGORIES), key="v_cats")
+
+    w1, w2, w3, w4 = st.columns(4)
+    v_views = w1.number_input("Min Views", 0, 1000000, 3000, step=1000, key="v_views")
+    v_out = w2.number_input("Min Outlier (x)", 1, 500, 5, key="v_out")
+    v_dur = w3.selectbox("Video length", ["Any", "Medium (4-20 min)", "Long (20+ min)"], key="v_dur")
+    v_lang = w4.selectbox("Language", ["Any", "en", "ur", "hi"], key="v_lang")
+
+    x1, x2 = st.columns(2)
+    v_pages = x1.slider("Pages per scan (har page = 100 units)", 1, 3, 2, key="v_pages")
+    v_target = x2.number_input("Itni videos milne par ruk jao", 5, 100, 20, key="v_target")
+
+    cats_list = v_cats or [None]
+    scans = len(v_countries) * len(cats_list)
+    st.caption(f"Zyada se zyada quota: {scans * v_pages * 100:,} units. Time window hamesha last 3 din hai (Max subscribers sidebar se).")
+
+    if st.button("🚀 Find Viral (last 3 days)", type="primary"):
+        if not v_countries:
+            st.warning("Kam az kam ek country chuno.")
+        else:
+            try:
+                start3 = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                dur_map = {"Any": None, "Medium (4-20 min)": "medium", "Long (20+ min)": "long"}
+                found, seen = {}, set()
+                combos = [(c, cat) for cat in cats_list for c in v_countries]
+                bar, status = st.progress(0.0), st.empty()
+                for i, (c, cat) in enumerate(combos, 1):
+                    status.write(f"Scanning: **{c} | {cat or 'All'}** (ab tak mili: {len(found)})")
+                    params = {
+                        "part": "snippet", "type": "video", "order": "viewCount",
+                        "publishedAfter": start3, "maxResults": 50,
+                        "regionCode": COUNTRIES[c], "key": api_key,
+                    }
+                    if cat:
+                        params["videoCategoryId"] = CATEGORIES[cat]
+                    if dur_map[v_dur]:
+                        params["videoDuration"] = dur_map[v_dur]
+                    if v_lang != "Any":
+                        params["relevanceLanguage"] = v_lang
+                    ids = [v for v in search_ids(params, v_pages) if v not in seen]
+                    seen.update(ids)
+                    label = f"{c} | {cat or 'All'}"
+                    for r in rows_from_ids({v: label for v in ids}, api_key, max_subs):
+                        if r["Outlier Score"] >= v_out and r["Views"] >= v_views:
+                            found[r["URL"]] = r
+                    bar.progress(i / len(combos))
+                    if len(found) >= v_target:
+                        break
+                status.empty()
+                st.session_state["res_viral"] = list(found.values())
+                st.session_state["viral_min"] = min(int(v_out), 500)
+                st.session_state.pop("ai_text", None)
+            except Exception as e:
+                st.error(f"Error: {e}")
+
+    res = st.session_state.get("res_viral")
+    if res is not None:
+        if not res:
+            st.warning(
+                "Pichhle 3 din mein criteria par koi video nahi mili. Min Views 1,000 karo, "
+                "Min Outlier 3x karo, Max subscribers barhao, ya mazeed countries/categories chuno."
+            )
+        else:
+            st.success(f"{len(res)} videos pichhle 3 din mein viral hui hain.")
+
+            # --- Auto suggestions (rule-based) ---
+            top = sorted(res, key=lambda r: r["Hot Score"], reverse=True)[:10]
+            st.subheader("🏆 Top Picks (sab se tez viral)")
+            for n, r in enumerate(top, 1):
+                title = r["Title"].replace("[", "(").replace("]", ")")
+                st.markdown(
+                    f"**{n}. [{title}]({r['URL']})**  \n"
+                    f"{r['Tier']} | {r['Channel']} ({r['Subscribers']:,} subs) ne {r['Age (days)']} din mein "
+                    f"**{r['Views']:,} views** liye ({r['Views/Day']:,}/din, {r['Outlier Score']}x) | {r['Group']}"
+                )
+
+            st.subheader("💡 In 3 dinon ke trending words/phrases")
+            w, p = top_words([r["Title"] for r in res])
+            tc1, tc2 = st.columns(2)
+            tc1.dataframe(w, use_container_width=True, hide_index=True)
+            tc2.dataframe(p, use_container_width=True, hide_index=True)
+            st.caption("Phrases mil jayein to unhe 'Search Demand' mode mein check karo ke log search karte hain ya nahi.")
+
+            # --- Optional AI analysis ---
+            st.subheader("🤖 AI Analysis (optional)")
+            ant_key = os.getenv("ANTHROPIC_API_KEY", "") or st.text_input(
+                "Anthropic API key (sirf AI analysis ke liye)", type="password", key="ant_key"
+            )
+            if st.button("🤖 AI se patterns aur naye ideas batao"):
+                if not ant_key:
+                    st.warning("Anthropic API key do.")
+                else:
+                    try:
+                        with st.spinner("AI analysis ho raha hai..."):
+                            st.session_state["ai_text"] = claude_analyze(top, ant_key)
+                    except Exception as e:
+                        st.error(f"AI error: {e}")
+            if st.session_state.get("ai_text"):
+                st.markdown(st.session_state["ai_text"])
+
+            st.subheader("📋 Poori list aur filters")
+            render(res, "v_", st.session_state.get("viral_min", 5), default_sort="Hot Score")
 
 
 st.sidebar.caption(f"Is session ka andaza: ~{st.session_state.get('quota_used', 0):,} / 10,000 units (daily limit)")
